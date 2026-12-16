@@ -128,6 +128,9 @@ class LockScreenOverlayService : AccessibilityService() {
                 Intent.ACTION_SCREEN_ON -> {
                     val km = getSystemService(KeyguardManager::class.java)
                     lastKnownDeviceLocked = km?.isDeviceLocked == true
+                    cachedHostedContainers.values.forEach {
+                        it.engageWakeShield(WAKE_SHIELD_WINDOW_MS)
+                    }
                     // Reuse existing hosted AppWidgetHostViews on screen wake -> zero reload flash!
                     evaluateVisibilityAndRefresh(rebuildViews = true, forceRebindHosted = false)
                 }
@@ -283,6 +286,9 @@ class LockScreenOverlayService : AccessibilityService() {
     }
 
     private fun hideAllOverlays() {
+        cachedHostedContainers.values.forEach { hosted ->
+            hosted.prepareShieldForNextWake()
+        }
         rootContainer?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
     }
 
@@ -577,6 +583,9 @@ class LockScreenOverlayService : AccessibilityService() {
         )
 
         if (becameVisible) {
+            cachedHostedContainers.values.forEach {
+                it.engageWakeShield(WAKE_SHIELD_WINDOW_MS)
+            }
             container.visibility = View.VISIBLE
         }
 
@@ -750,6 +759,8 @@ class LockScreenOverlayService : AccessibilityService() {
     }
 
     companion object {
+        private const val WAKE_SHIELD_WINDOW_MS = 680L
+
         @Volatile
         private var instance: LockScreenOverlayService? = null
 
