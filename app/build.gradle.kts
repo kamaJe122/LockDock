@@ -16,8 +16,8 @@ android {
         minSdk = 31
         // Targeted for Google Pixel 10 Pro XL running Android 17 (API 37)
         targetSdk = 37
-        versionCode = 12
-        versionName = "2.2.0"
+        versionCode = 13
+        versionName = "2.2.1"
     }
 
     signingConfigs {

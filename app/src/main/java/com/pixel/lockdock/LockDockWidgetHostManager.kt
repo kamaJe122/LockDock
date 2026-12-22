@@ -85,6 +85,16 @@ class LockDockHostView(context: Context) : AppWidgetHostView(context) {
         }
     }
 
+    /**
+     * The framework adds its default 8dp padding here, and updateAppWidget() below removes it again.
+     * Measuring card insets in between cached that padding as "transparent margin", so the next
+     * widget update cropped 8dp of real content off every edge.
+     */
+    override fun setAppWidget(appWidgetId: Int, info: AppWidgetProviderInfo?) {
+        super.setAppWidget(appWidgetId, info)
+        setPadding(0, 0, 0, 0)
+    }
+
     override fun updateAppWidget(remoteViews: RemoteViews?) {
         val preParent = parent as? AlignedHostedWidgetContainer
         preParent?.onBeforeHostWidgetUpdate()
@@ -148,6 +158,9 @@ object LockDockWidgetHostManager {
     private const val SNAPSHOT_SIG_LEN = SNAPSHOT_SIG_W * SNAPSHOT_SIG_H
     private const val CACHE_PREFS = "lockdock_widget_host_cache"
     private const val SNAPSHOT_DIR_NAME = "widget_snapshots"
+    private const val KEY_INSETS_VERSION = "insets_version"
+    /** Bump when the way insets are measured changes, so stored values are measured again. */
+    private const val INSETS_VERSION = 2
 
     @Volatile
     private var sharedHost: AppWidgetHost? = null
@@ -432,12 +445,27 @@ object LockDockWidgetHostManager {
                 ensureListening(again)
                 again
             } else {
+                discardOutdatedInsets(appCtx)
                 val created = LockDockAppWidgetHost(appCtx, HOST_ID)
                 ensureListening(created)
                 sharedHost = created
                 created
             }
         }
+    }
+
+    /** Drops insets measured by older versions, and the snapshots that were cropped with them. */
+    private fun discardOutdatedInsets(appCtx: Context) {
+        val prefs = appCtx.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+        if (prefs.getInt(KEY_INSETS_VERSION, 1) >= INSETS_VERSION) return
+        val editor = prefs.edit()
+        prefs.all.keys
+            .filter { it.startsWith("insets_") }
+            .forEach { editor.remove(it) }
+        editor.putInt(KEY_INSETS_VERSION, INSETS_VERSION).apply()
+        cachedInsetsByWidgetId.clear()
+        snapshotCacheByWidgetId.clear()
+        runCatching { getSnapshotDir(appCtx).listFiles()?.forEach { it.delete() } }
     }
 
     private fun ensureListening(host: AppWidgetHost) {
