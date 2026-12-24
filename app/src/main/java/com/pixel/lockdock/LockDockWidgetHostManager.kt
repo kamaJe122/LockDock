@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
@@ -161,6 +162,8 @@ object LockDockWidgetHostManager {
     private const val KEY_INSETS_VERSION = "insets_version"
     /** Bump when the way insets are measured changes, so stored values are measured again. */
     private const val INSETS_VERSION = 2
+    /** Light/dark mode the stored snapshots were drawn in. */
+    private const val KEY_SNAPSHOT_NIGHT_MODE = "snapshot_night_mode"
 
     @Volatile
     private var sharedHost: AppWidgetHost? = null
@@ -446,6 +449,7 @@ object LockDockWidgetHostManager {
                 again
             } else {
                 discardOutdatedInsets(appCtx)
+                discardSnapshotsFromOtherTheme(appCtx, nightModeOf(appCtx.resources.configuration))
                 val created = LockDockAppWidgetHost(appCtx, HOST_ID)
                 ensureListening(created)
                 sharedHost = created
@@ -466,6 +470,25 @@ object LockDockWidgetHostManager {
         cachedInsetsByWidgetId.clear()
         snapshotCacheByWidgetId.clear()
         runCatching { getSnapshotDir(appCtx).listFiles()?.forEach { it.delete() } }
+    }
+
+    fun nightModeOf(config: Configuration): Int = config.uiMode and Configuration.UI_MODE_NIGHT_MASK
+
+    /**
+     * Snapshots are plain pictures, so one taken in light mode would cover a dark widget on the next
+     * wake (white card first, then black). Drops them all when the system theme is no longer the one
+     * they were drawn in, including a change that happened while LockDock was not running.
+     */
+    fun discardSnapshotsFromOtherTheme(context: Context, nightMode: Int) {
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+        if (prefs.getInt(KEY_SNAPSHOT_NIGHT_MODE, -1) == nightMode) return
+        prefs.edit().putInt(KEY_SNAPSHOT_NIGHT_MODE, nightMode).apply()
+        snapshotCacheByWidgetId.clear()
+        val deleteAll = { getSnapshotDir(appCtx).listFiles()?.forEach { it.delete() } }
+        runCatching { deleteAll() }
+        // Again behind any write already queued; snapshots of the new theme are queued after this.
+        runCatching { snapshotDiskExecutor.execute { runCatching { deleteAll() } } }
     }
 
     private fun ensureListening(host: AppWidgetHost) {
