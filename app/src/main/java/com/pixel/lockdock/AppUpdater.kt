@@ -51,9 +51,9 @@ object AppUpdater {
     fun getCurrentVersionInfo(context: Context): Pair<Int, String> {
         return try {
             val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            pInfo.longVersionCode.toInt() to (pInfo.versionName ?: "2.2.1")
+            pInfo.longVersionCode.toInt() to (pInfo.versionName ?: "2.2.2")
         } catch (_: Exception) {
-            13 to "2.2.1"
+            14 to "2.2.2"
         }
     }
 

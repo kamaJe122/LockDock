@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -48,6 +49,7 @@ class LockScreenOverlayService : AccessibilityService() {
     private var hostedListContainer: LinearLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
 
+    private var currentNightMode: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
     private var currentHostedSignature: String = ""
     private var currentShelfBelow: Boolean? = null
     private val cachedHostedContainers = HashMap<Int, AlignedHostedWidgetContainer>()
@@ -144,6 +146,7 @@ class LockScreenOverlayService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        currentNightMode = LockDockWidgetHostManager.nightModeOf(resources.configuration)
         instance = this
         windowManager = getSystemService(WindowManager::class.java)
         audioManager = getSystemService(AudioManager::class.java)
@@ -167,6 +170,24 @@ class LockScreenOverlayService : AccessibilityService() {
         registerReceiver(screenReceiver, filter)
 
         ensureOverlayAttached()
+        evaluateVisibilityAndRefresh(rebuildViews = true, forceRebindHosted = false)
+    }
+
+    /**
+     * Hosted widgets keep the colors they were inflated with, so a light/dark switch needs new views.
+     * Scheduled dark theme usually switches while the screen is off; the views are then created on the
+     * next wake, already in the right theme.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val nightMode = LockDockWidgetHostManager.nightModeOf(newConfig)
+        if (nightMode == currentNightMode) return
+        currentNightMode = nightMode
+
+        hostedListContainer?.removeAllViews()
+        cachedHostedContainers.clear()
+        currentHostedSignature = ""
+        LockDockWidgetHostManager.discardSnapshotsFromOtherTheme(this, nightMode)
         evaluateVisibilityAndRefresh(rebuildViews = true, forceRebindHosted = false)
     }
 
