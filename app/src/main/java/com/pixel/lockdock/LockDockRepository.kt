@@ -20,6 +20,7 @@ enum class SlotWidgetType(
     TORCH_TOGGLE(1, "手電筒開關", "免解鎖直接在鎖定畫面開關閃光燈", "🔦 1×1"),
     HABIT_STREAK(1, "習慣計數環", "自訂圖示與目標，鎖屏點擊 +1 紀錄", "🔥 1×1"),
     YEAR_RING(1, "年度進度環", "以 iOS 圓環顯示今年已過百分比", "⏳ 1×1"),
+    RAIN_RING(1, "降雨機率環", "今天會不會下雨，晚上 8 點後改看明天", "☔ 1×1"),
     APP_SHORTCUT(1, "自選 App 捷徑", "任選喜愛 App，刷臉/指紋秒開", "🚀 1×1"),
     COUNTDOWN_PILL(2, "倒數日膠囊", "重要紀念日、旅遊或目標倒數天數", "📅 2×1"),
     TODO_PILL(2, "待辦事項膠囊", "鎖屏直接點擊打勾或免解鎖新增", "✅ 2×1"),
@@ -101,6 +102,9 @@ data class LockDockConfig(
     val autoAlignHostedWidgetEdges: Boolean = true,
     val stretchTopCapsuleToUnifiedWidth: Boolean = false
 ) {
+    /** 有顯示中的降雨機率環才需要查天氣 */
+    val hasRainRing get() = slots.any { it.enabled && it.type == SlotWidgetType.RAIN_RING }
+
     companion object {
         fun defaultSlots(): List<SlotItem> = listOf(
             SlotItem(type = SlotWidgetType.BATTERY_RING),

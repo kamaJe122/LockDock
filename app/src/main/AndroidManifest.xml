@@ -63,6 +63,16 @@
             android:turnScreenOn="true"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- 點降雨機率環：在鎖定畫面上直接看天氣 -->
+        <activity
+            android:name=".RainActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.LockDock.Floating"
+            android:turnScreenOn="true" />
+
         <!-- Prompts Pixel Face/Fingerprint unlock then launches selected target app or Calendar insert -->
         <activity
             android:name=".LockLaunchActivity"

@@ -87,6 +87,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -127,6 +128,10 @@ class MainActivity : ComponentActivity() {
 
     private var configuringWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
     private var pendingConfigureCallback: ((Boolean) -> Unit)? = null
+
+    /** 只算一次，轉方向時不再打開 */
+    fun takeRainSetupRequest(): Boolean =
+        intent.getBooleanExtra(EXTRA_RAIN_SETUP, false).also { intent.removeExtra(EXTRA_RAIN_SETUP) }
 
     fun launchHostedWidgetConfigure(
         appWidgetId: Int,
@@ -202,6 +207,9 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val REQ_CONFIGURE_HOSTED_WIDGET = 4401
+
+        /** 打開後直接到降雨機率環的設定 */
+        const val EXTRA_RAIN_SETUP = "rain_setup"
     }
 }
 
@@ -247,6 +255,7 @@ fun LockDockStudioScreen(
     var editingSlotIndex by remember { mutableIntStateOf(-1) }
     var showAppPickerForSlot by remember { mutableIntStateOf(-1) }
     var showInlinePickerDialog by remember { mutableStateOf(false) }
+    var showRainSetup by remember { mutableStateOf(activity.takeRainSetupRequest()) }
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var allSystemWidgets by remember { mutableStateOf<List<SystemWidgetCandidate>>(emptyList()) }
     var newTodoDraft by remember { mutableStateOf("") }
@@ -254,6 +263,7 @@ fun LockDockStudioScreen(
     fun updateAndSave(next: LockDockConfig) {
         config = next
         LockDockRepository.saveConfig(context, next, notify = true)
+        if (next.hasRainRing) RainForecast.refreshIfDue(context)
     }
 
     val calendarPermLauncher = rememberLauncherForActivityResult(
@@ -311,6 +321,7 @@ fun LockDockStudioScreen(
                     hasCalendarPerm = KmCalendarHelper.hasCalendarPermission(context)
                     batteryInfo = DeviceStateHelper.getBatteryStatus(context)
                     allSystemWidgets = LockDockWidgetHostManager.loadAllInstalledWidgets(context)
+                    if (config.hasRainRing) RainForecast.refreshIfDue(context)
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     LockScreenOverlayService.requestRefresh(forceRebindHosted = false)
@@ -859,6 +870,9 @@ fun LockDockStudioScreen(
                                     if (type == SlotWidgetType.APP_SHORTCUT) {
                                         showAppPickerForSlot = nextSlots.lastIndex
                                     }
+                                    if (type == SlotWidgetType.RAIN_RING && !RainForecast.isReady(context)) {
+                                        showRainSetup = true
+                                    }
                                 }
                                 .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1005,6 +1019,18 @@ fun LockDockStudioScreen(
                         )
                     }
 
+                    if (slot.type == SlotWidgetType.RAIN_RING) {
+                        Button(
+                            onClick = {
+                                editingSlotIndex = -1
+                                showRainSetup = true
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("☔ 設定地點與 Google 地圖金鑰")
+                        }
+                    }
+
                     if (slot.type == SlotWidgetType.HABIT_STREAK) {
                         OutlinedTextField(
                             value = emojiDraft,
@@ -1056,6 +1082,10 @@ fun LockDockStudioScreen(
                 }
             }
         )
+    }
+
+    if (showRainSetup) {
+        RainSetupDialog(onClose = { showRainSetup = false })
     }
 
     // Dialog: Installed App Picker for APP_SHORTCUT slot
@@ -2375,6 +2405,12 @@ private fun ComposeCircleSlotPreview(
             val now = LocalDate.now()
             val pct = ((now.dayOfYear.toFloat() / now.lengthOfYear()) * 100f).toInt()
             Quad(pct / 100f, "$pct%", "${now.year}", Color(0xFFC5A3FF))
+        }
+        SlotWidgetType.RAIN_RING -> {
+            val context = LocalContext.current
+            val changed by RainForecast.changes.collectAsState()
+            val ring = remember(changed) { RainForecast.ring(context) }
+            Quad((ring.percent ?: 0) / 100f, ring.center, ring.badge, Color(0xFF82B1FF))
         }
         SlotWidgetType.TORCH_TOGGLE -> Quad(1f, "🔦", "手電筒", Color(0xFFFFD54F))
         SlotWidgetType.APP_SHORTCUT -> Quad(1f, "🚀", item.appName.ifBlank { "選App" }.take(5), Color(0xFF82B1FF))

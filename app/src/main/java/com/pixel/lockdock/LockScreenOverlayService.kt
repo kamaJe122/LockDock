@@ -135,6 +135,7 @@ class LockScreenOverlayService : AccessibilityService() {
                     }
                     // Reuse existing hosted AppWidgetHostViews on screen wake -> zero reload flash!
                     evaluateVisibilityAndRefresh(rebuildViews = true, forceRebindHosted = false)
+                    refreshRain()
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     hideAllOverlays()
@@ -142,6 +143,11 @@ class LockScreenOverlayService : AccessibilityService() {
                 }
             }
         }
+    }
+
+    private fun refreshRain() {
+        val cfg = LockDockRepository.loadConfig(this)
+        if (cfg.overlayEnabled && cfg.showIosShelfInOverlay && cfg.hasRainRing) RainForecast.refreshIfDue(this)
     }
 
     override fun onServiceConnected() {

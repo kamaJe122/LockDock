@@ -16,8 +16,8 @@ android {
         minSdk = 31
         // Targeted for Google Pixel 10 Pro XL running Android 17 (API 37)
         targetSdk = 37
-        versionCode = 15
-        versionName = "2.2.3"
+        versionCode = 16
+        versionName = "2.3.0"
     }
 
     signingConfigs {
@@ -90,4 +90,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

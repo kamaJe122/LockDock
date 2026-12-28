@@ -92,6 +92,13 @@ object IosCircleRenderer {
                 drawBottomBadge(canvas, "${now.year}", cy + 45f, 19f)
             }
 
+            SlotWidgetType.RAIN_RING -> {
+                val ring = RainForecast.ring(context)
+                drawOpenGaugeArc(canvas, (ring.percent ?: 0) / 100f, Color.rgb(130, 177, 255))
+                drawCenterMainText(canvas, ring.center, if (ring.percent == null) 40f else 32f, cy + 4f)
+                drawBottomBadge(canvas, ring.badge, cy + 46f, 19f)
+            }
+
             SlotWidgetType.TORCH_TOGGLE -> {
                 val on = LockDockRepository.isTorchOn(context)
                 if (on) {
