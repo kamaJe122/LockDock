@@ -20,6 +20,11 @@ class IosShelfWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         updateWidgets(context, appWidgetManager, appWidgetIds)
+        if (LockDockRepository.loadConfig(context).hasRainRing) {
+            // 不是由廣播叫起來的時候是 null
+            val pending: PendingResult? = goAsync()
+            RainForecast.refreshIfDue(context) { pending?.finish() }
+        }
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -155,6 +160,10 @@ class IosShelfWidgetProvider : AppWidgetProvider() {
                 if (item.type.span == 1) {
                     val bmp = IosCircleRenderer.renderSlotCircle(context, item, config)
                     views.setImageViewBitmap(IMG_IDS[index], bmp)
+                    views.setContentDescription(
+                        IMG_IDS[index],
+                        if (item.type == SlotWidgetType.RAIN_RING) RainForecast.spoken(context) else item.type.title
+                    )
                 } else {
                     val (header, title, subtitle) = formatPillStrings(item, config)
                     views.setTextViewText(HEADER_IDS[index], header)
@@ -272,6 +281,13 @@ class IosShelfWidgetProvider : AppWidgetProvider() {
                         action = WidgetActionReceiver.ACTION_REFRESH_ALL
                     }
                     PendingIntent.getBroadcast(context, reqBase + 4, intent, bcastFlags)
+                }
+
+                SlotWidgetType.RAIN_RING -> {
+                    val intent = Intent(context, RainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    }
+                    DeviceStateHelper.createActivityPendingIntent(context, reqBase + 9, intent)
                 }
 
                 SlotWidgetType.APP_SHORTCUT -> {
