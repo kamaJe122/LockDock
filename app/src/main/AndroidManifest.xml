@@ -44,6 +44,14 @@
             </intent-filter>
         </activity>
 
+        <!-- 還沒開的權限（每次更新後第一次打開 App 時檢查；設定頁也能打開） -->
+        <activity
+            android:name=".permission.PermissionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.LockDock.Floating" />
+
         <!-- Opens directly over the locked screen without requiring unlock for quick notes & todos -->
         <activity
             android:name=".QuickActionActivity"

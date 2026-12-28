@@ -115,6 +115,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.pixel.lockdock.permission.AppPermissions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -173,14 +174,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val colorScheme = darkColorScheme(
-                primary = Color(0xFF82B1FF),
-                secondary = Color(0xFF80CBC4),
-                background = Color(0xFF0B0F19),
-                surface = Color(0xFF151B2B),
-                surfaceVariant = Color(0xFF1E273C)
-            )
-            MaterialTheme(colorScheme = colorScheme) {
+            LockDockTheme {
                 LockDockStudioScreen(
                     activity = this,
                     isConfiguringWidget = configuringWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID,
@@ -198,9 +192,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 每一版第一次打開時，把還沒開的權限一次列出來（正在放桌面小工具時先不跳） */
+    override fun onResume() {
+        super.onResume()
+        if (configuringWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID && AppPermissions.due(this) > 0) {
+            AppPermissions.open(this)
+        }
+    }
+
     companion object {
         private const val REQ_CONFIGURE_HOSTED_WIDGET = 4401
     }
+}
+
+@Composable
+fun LockDockTheme(content: @Composable () -> Unit) {
+    val colorScheme = darkColorScheme(
+        primary = Color(0xFF82B1FF),
+        secondary = Color(0xFF80CBC4),
+        background = Color(0xFF0B0F19),
+        surface = Color(0xFF151B2B),
+        surfaceVariant = Color(0xFF1E273C)
+    )
+    MaterialTheme(colorScheme = colorScheme, content = content)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1356,6 +1370,11 @@ private fun BlockVisibilityControlSection(
                     }
                 }
             }
+        }
+
+        val context = LocalContext.current
+        TextButton(onClick = { AppPermissions.open(context) }) {
+            Text("🔐 查看全部權限", fontSize = 12.sp)
         }
 
         Text(
