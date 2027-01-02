@@ -35,6 +35,12 @@ enum class InlineMode(val label: String) {
     HIDDEN("隱藏頂部膠囊")
 }
 
+enum class ClockAgendaMode(val label: String) {
+    AUTO("自動：沒通知在時鐘右邊，有通知移到月曆右邊"),
+    CLOCK_ONLY("永遠在時鐘右邊（不管有沒有通知）"),
+    DOCK_ONLY("永遠在月曆右邊")
+}
+
 data class SlotItem(
     val id: String = UUID.randomUUID().toString(),
     val type: SlotWidgetType,
@@ -100,7 +106,19 @@ data class LockDockConfig(
     val syncCircleSlotsWithCornerRadius: Boolean = true,
     val widgetWidthPercent: Int = WidgetCornerStyler.DEFAULT_WIDTH_PERCENT,
     val autoAlignHostedWidgetEdges: Boolean = true,
-    val stretchTopCapsuleToUnifiedWidth: Boolean = false
+    val stretchTopCapsuleToUnifiedWidth: Boolean = false,
+    /** 時鐘右邊的 KM 風格行程（LockDock 自己讀手機行事曆畫的） */
+    val clockAgendaEnabled: Boolean = false,
+    val clockAgendaMode: ClockAgendaMode = ClockAgendaMode.AUTO,
+    val clockAgendaTopDp: Int = 46,
+    /** 左邊從螢幕寬度的幾 % 開始（時鐘的右邊） */
+    val clockAgendaStartPercent: Int = 42,
+    val clockAgendaEndMarginDp: Int = 10,
+    val clockAgendaHeightDp: Int = 100,
+    /** 有通知時，行程移到哪個嵌入小工具（月曆）的右邊；-1 = 不移 */
+    val agendaDockWidgetId: Int = -1,
+    /** 月曆佔那一列的幾 %，剩下的放行程 */
+    val agendaDockSplitPercent: Int = 53
 ) {
     /** 有顯示中的降雨機率環才需要查天氣 */
     val hasRainRing get() = slots.any { it.enabled && it.type == SlotWidgetType.RAIN_RING }
@@ -270,7 +288,17 @@ object LockDockRepository {
                     WidgetCornerStyler.MAX_WIDTH_PERCENT
                 ),
                 autoAlignHostedWidgetEdges = obj.optBoolean("autoAlignHostedWidgetEdges", true),
-                stretchTopCapsuleToUnifiedWidth = obj.optBoolean("stretchTopCapsuleToUnifiedWidth", false)
+                stretchTopCapsuleToUnifiedWidth = obj.optBoolean("stretchTopCapsuleToUnifiedWidth", false),
+                clockAgendaEnabled = obj.optBoolean("clockAgendaEnabled", false),
+                clockAgendaMode = runCatching {
+                    ClockAgendaMode.valueOf(obj.optString("clockAgendaMode", ClockAgendaMode.AUTO.name))
+                }.getOrDefault(ClockAgendaMode.AUTO),
+                clockAgendaTopDp = obj.optInt("clockAgendaTopDp", 46).coerceIn(0, 300),
+                clockAgendaStartPercent = obj.optInt("clockAgendaStartPercent", 42).coerceIn(20, 75),
+                clockAgendaEndMarginDp = obj.optInt("clockAgendaEndMarginDp", 10).coerceIn(0, 48),
+                clockAgendaHeightDp = obj.optInt("clockAgendaHeightDp", 100).coerceIn(56, 300),
+                agendaDockWidgetId = obj.optInt("agendaDockWidgetId", -1),
+                agendaDockSplitPercent = obj.optInt("agendaDockSplitPercent", 53).coerceIn(35, 75)
             )
             if (isNewDay) {
                 saveConfig(context, cfg, notify = false)
@@ -310,6 +338,14 @@ object LockDockRepository {
             put("widgetWidthPercent", config.widgetWidthPercent)
             put("autoAlignHostedWidgetEdges", config.autoAlignHostedWidgetEdges)
             put("stretchTopCapsuleToUnifiedWidth", config.stretchTopCapsuleToUnifiedWidth)
+            put("clockAgendaEnabled", config.clockAgendaEnabled)
+            put("clockAgendaMode", config.clockAgendaMode.name)
+            put("clockAgendaTopDp", config.clockAgendaTopDp)
+            put("clockAgendaStartPercent", config.clockAgendaStartPercent)
+            put("clockAgendaEndMarginDp", config.clockAgendaEndMarginDp)
+            put("clockAgendaHeightDp", config.clockAgendaHeightDp)
+            put("agendaDockWidgetId", config.agendaDockWidgetId)
+            put("agendaDockSplitPercent", config.agendaDockSplitPercent)
 
             val slotsArr = JSONArray()
             config.slots.forEach { s ->

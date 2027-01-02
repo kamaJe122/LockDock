@@ -6,9 +6,11 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.pm.PackageInfoCompat
+import com.pixel.lockdock.ClockAgendaMode
 import com.pixel.lockdock.DeviceStateHelper
 import com.pixel.lockdock.KmCalendarHelper
 import com.pixel.lockdock.LockDockRepository
+import com.pixel.lockdock.LockNotificationListener
 
 /**
  * 需要手機允許的全部項目。每次更新後第一次打開 App 時檢查一次，缺的一次列出來（[PermissionActivity]）。
@@ -37,10 +39,20 @@ object AppPermissions {
                 page: Intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg),
             ) = add(Item(key, title, why, on, ask, page, prefs.getBoolean("ignored_$key", false)))
 
+            val cfg = LockDockRepository.loadConfig(context)
             // 沒打開「鎖定畫面顯示總開關」就用不到
-            if (LockDockRepository.loadConfig(context).overlayEnabled) {
+            if (cfg.overlayEnabled) {
                 item("accessibility", "無障礙", "在鎖定畫面顯示小工具。如果顯示「受限制的設定」：設定 → 應用程式 → LockDock 鎖屏小工具 → 右上角 ⋮ → 允許受限制的設定",
                     DeviceStateHelper.isOverlayAccessibilityEnabled(context), page = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            if (cfg.clockAgendaEnabled && cfg.clockAgendaMode == ClockAgendaMode.AUTO) {
+                item(
+                    "notification_access",
+                    "通知存取權",
+                    "偵測鎖定畫面有沒有通知，有通知時自動把時鐘右邊的行程改放到月曆右邊（不讀取通知內容）",
+                    LockNotificationListener.isAccessGranted(context),
+                    page = LockNotificationListener.settingsIntent(context)
+                )
             }
             item("calendar", "日曆", "行事曆小工具顯示今天的行程", KmCalendarHelper.hasCalendarPermission(context), listOf(Manifest.permission.READ_CALENDAR))
             item("install", "安裝不明應用程式", "直接在 App 裡更新到新版", context.packageManager.canRequestPackageInstalls(),

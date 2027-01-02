@@ -504,7 +504,9 @@ object LockDockWidgetHostManager {
         context: Context,
         heightDp: Int,
         scalePercent: Int,
-        widthPercent: Int
+        widthPercent: Int,
+        /** 1 = 佔滿整條寬度；右邊要放行程時只佔一部分（例如 0.53） */
+        widthFactor: Float = 1f
     ): Pair<Int, Int> {
         val dm = context.resources.displayMetrics
         val density = dm.density.coerceAtLeast(1f)
@@ -514,7 +516,9 @@ object LockDockWidgetHostManager {
             WidgetCornerStyler.MIN_WIDTH_PERCENT,
             WidgetCornerStyler.MAX_WIDTH_PERCENT
         ) / 100f
-        val wDp = ((screenWidthDp * wFraction) / scale).roundToInt().coerceIn(390, 520)
+        val factor = widthFactor.coerceIn(0.2f, 1f)
+        val minW = (390 * factor).roundToInt().coerceAtLeast(120)
+        val wDp = ((screenWidthDp * wFraction * factor) / scale).roundToInt().coerceIn(minW, 520)
         val hDp = (heightDp / scale).roundToInt().coerceIn(80, 420)
         return wDp to hDp
     }

@@ -242,6 +242,9 @@ fun LockDockStudioScreen(
     var hasCalendarPerm by remember {
         mutableStateOf(KmCalendarHelper.hasCalendarPermission(context))
     }
+    var hasNotificationAccess by remember {
+        mutableStateOf(LockNotificationListener.isAccessGranted(context))
+    }
     var currentTimeStr by remember {
         mutableStateOf(LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")))
     }
@@ -319,6 +322,7 @@ fun LockDockStudioScreen(
                     config = LockDockRepository.loadConfig(context)
                     isAccessibilityActive = DeviceStateHelper.isOverlayAccessibilityEnabled(context)
                     hasCalendarPerm = KmCalendarHelper.hasCalendarPermission(context)
+                    hasNotificationAccess = LockNotificationListener.isAccessGranted(context)
                     batteryInfo = DeviceStateHelper.getBatteryStatus(context)
                     allSystemWidgets = LockDockWidgetHostManager.loadAllInstalledWidgets(context)
                     if (config.hasRainRing) RainForecast.refreshIfDue(context)
@@ -566,6 +570,8 @@ fun LockDockStudioScreen(
                         0 -> BlockVisibilityControlSection(
                             config = config,
                             isAccessibilityActive = isAccessibilityActive,
+                            hasCalendarPerm = hasCalendarPerm,
+                            hasNotificationAccess = hasNotificationAccess,
                             onUpdateConfig = { updateAndSave(it) },
                             onChangeCapsuleMode = { showInlinePickerDialog = true },
                             onAddSlotToShelf = { showAddWidgetSheet = true },
@@ -583,8 +589,21 @@ fun LockDockStudioScreen(
                                     }
                                     LockDockWidgetHostManager.clearWidgetCache(context, target.appWidgetId)
                                     val nextList = config.hostedWidgets.filterIndexed { i, _ -> i != removeIdx }
-                                    updateAndSave(config.copy(hostedWidgets = nextList))
+                                    val nextDockId = if (config.agendaDockWidgetId == target.appWidgetId) -1 else config.agendaDockWidgetId
+                                    updateAndSave(config.copy(hostedWidgets = nextList, agendaDockWidgetId = nextDockId))
                                     resumeGeneration++
+                                }
+                            },
+                            onRequestCalendarPermission = {
+                                calendarPermLauncher.launch(Manifest.permission.READ_CALENDAR)
+                            },
+                            onOpenNotificationAccess = {
+                                runCatching {
+                                    context.startActivity(LockNotificationListener.settingsIntent(context))
+                                }.onFailure {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                    }
                                 }
                             },
                             onOpenAppDetails = {
@@ -1322,16 +1341,21 @@ fun LockDockStudioScreen(
 private fun BlockVisibilityControlSection(
     config: LockDockConfig,
     isAccessibilityActive: Boolean,
+    hasCalendarPerm: Boolean,
+    hasNotificationAccess: Boolean,
     onUpdateConfig: (LockDockConfig) -> Unit,
     onChangeCapsuleMode: () -> Unit,
     onAddSlotToShelf: () -> Unit,
     onEditSlotAt: (Int) -> Unit,
     onAddSystemWidget: () -> Unit,
     onRemoveHostedAt: (Int) -> Unit,
+    onRequestCalendarPermission: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
     onOpenAppDetails: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onTestPreview: () -> Unit
 ) {
+    var expandClockAgendaOptions by remember { mutableStateOf(false) }
     var expandShelfOptions by remember { mutableStateOf(false) }
     var expandedHostedIdx by remember { mutableIntStateOf(-1) }
 
@@ -1412,6 +1436,232 @@ private fun BlockVisibilityControlSection(
             color = Color(0xFFB8C7E0),
             fontSize = 12.sp
         )
+
+        // ================= CLOCK-SIDE KM AGENDA =================
+        val dockTargetLabel = config.hostedWidgets
+            .firstOrNull { it.appWidgetId == config.agendaDockWidgetId }
+            ?.label
+        val clockAgendaSubtitle = when {
+            !hasCalendarPerm -> "⚠ 需授權「日曆」才能讀取行程 · 點「設定」調整"
+            config.clockAgendaMode == ClockAgendaMode.DOCK_ONLY ->
+                if (dockTargetLabel != null) "固定顯示在「$dockTargetLabel」右邊" else "請點「設定」選擇要靠右的月曆小工具"
+            config.clockAgendaMode == ClockAgendaMode.CLOCK_ONLY ->
+                "固定在時鐘右邊（距頂 ${config.clockAgendaTopDp}dp · 高 ${config.clockAgendaHeightDp}dp）"
+            else ->
+                if (dockTargetLabel != null) "沒通知在時鐘右邊 · 有通知改放「$dockTargetLabel」右邊"
+                else "沒通知在時鐘右邊 · 有通知時自動隱藏"
+        }
+        BlockControlCard(
+            badge = "時鐘旁",
+            title = "KM 風格行程清單（可滑動／點擊）",
+            subtitle = clockAgendaSubtitle,
+            checked = config.clockAgendaEnabled,
+            onCheckedChange = { enabled ->
+                onUpdateConfig(config.copy(clockAgendaEnabled = enabled))
+                if (enabled) expandClockAgendaOptions = true
+            },
+            trailingAction = {
+                TextButton(onClick = { expandClockAgendaOptions = !expandClockAgendaOptions }) {
+                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(if (expandClockAgendaOptions) "收起" else "設定", fontSize = 12.sp)
+                }
+            }
+        ) {
+            if (expandClockAgendaOptions) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HorizontalDivider(color = Color(0x22FFFFFF))
+
+                    if (!hasCalendarPerm) {
+                        Button(
+                            onClick = onRequestCalendarPermission,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFB74D))
+                        ) {
+                            Text("授權讀取系統行事曆（必要）", color = Color(0xFF1A1200), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+
+                    Text("顯示位置模式：", color = Color(0xFF90CAF9), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    ClockAgendaMode.entries.forEach { mode ->
+                        val selected = config.clockAgendaMode == mode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) Color(0x334FC3F7) else Color(0x14FFFFFF))
+                                .clickable { onUpdateConfig(config.copy(clockAgendaMode = mode)) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = mode.label,
+                                color = if (selected) Color.White else Color(0xFFB8C7E0),
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (selected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = Color(0xFF4FC3F7),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (config.clockAgendaMode == ClockAgendaMode.AUTO && !hasNotificationAccess) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF28213A)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "自動偵測通知需開啟「通知存取權」（只看有沒有通知，絕不讀取內容）。若遇受限制設定，先點「App 資訊 (⋮)」允許受限制的設定。",
+                                    color = Color(0xFFFFE082),
+                                    fontSize = 11.sp
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(onClick = onOpenAppDetails, modifier = Modifier.weight(1f)) {
+                                        Text("App 資訊 (⋮)", fontSize = 11.sp)
+                                    }
+                                    Button(onClick = onOpenNotificationAccess, modifier = Modifier.weight(1f)) {
+                                        Text("開啟通知存取權", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (config.clockAgendaMode != ClockAgendaMode.CLOCK_ONLY) {
+                        Text(
+                            text = "有通知時改放到哪個月曆小工具右邊：",
+                            color = Color(0xFF90CAF9),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val dockChoices = listOf(-1 to "不改放（有通知時直接隱藏）") +
+                            config.hostedWidgets.map { it.appWidgetId to "${it.label}${if (!it.enabled) "（目前關閉）" else ""}" }
+                        dockChoices.forEach { (wid, label) ->
+                            val selected = config.agendaDockWidgetId == wid
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) Color(0x3369F0AE) else Color(0x14FFFFFF))
+                                    .clickable { onUpdateConfig(config.copy(agendaDockWidgetId = wid)) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) Color.White else Color(0xFFB8C7E0),
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (selected) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = Color(0xFF69F0AE),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (config.agendaDockWidgetId >= 0) {
+                            Text(
+                                text = "左側月曆寬度：${config.agendaDockSplitPercent}%（右側行程 ${100 - config.agendaDockSplitPercent}%）",
+                                color = Color(0xFFB8C7E0),
+                                fontSize = 12.sp
+                            )
+                            Slider(
+                                value = config.agendaDockSplitPercent.toFloat(),
+                                onValueChange = { onUpdateConfig(config.copy(agendaDockSplitPercent = it.roundToInt())) },
+                                valueRange = 35f..75f
+                            )
+                        }
+                    }
+
+                    if (config.clockAgendaMode != ClockAgendaMode.DOCK_ONLY) {
+                        HorizontalDivider(color = Color(0x22FFFFFF))
+                        Text("時鐘右邊位置與大小微調：", color = Color(0xFF90CAF9), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("距離螢幕頂端：${config.clockAgendaTopDp} dp", color = Color(0xFFB8C7E0), fontSize = 12.sp)
+                        Slider(
+                            value = config.clockAgendaTopDp.toFloat(),
+                            onValueChange = { onUpdateConfig(config.copy(clockAgendaTopDp = it.roundToInt())) },
+                            valueRange = 0f..220f
+                        )
+                        Text("左側起始位置：螢幕寬度 ${config.clockAgendaStartPercent}%", color = Color(0xFFB8C7E0), fontSize = 12.sp)
+                        Slider(
+                            value = config.clockAgendaStartPercent.toFloat(),
+                            onValueChange = { onUpdateConfig(config.copy(clockAgendaStartPercent = it.roundToInt())) },
+                            valueRange = 20f..70f
+                        )
+                        Text("行程區高度：${config.clockAgendaHeightDp} dp", color = Color(0xFFB8C7E0), fontSize = 12.sp)
+                        Slider(
+                            value = config.clockAgendaHeightDp.toFloat(),
+                            onValueChange = { onUpdateConfig(config.copy(clockAgendaHeightDp = it.roundToInt())) },
+                            valueRange = 60f..240f
+                        )
+                        Text("右側留白：${config.clockAgendaEndMarginDp} dp", color = Color(0xFFB8C7E0), fontSize = 12.sp)
+                        Slider(
+                            value = config.clockAgendaEndMarginDp.toFloat(),
+                            onValueChange = { onUpdateConfig(config.copy(clockAgendaEndMarginDp = it.roundToInt())) },
+                            valueRange = 0f..36f
+                        )
+                    }
+
+                    HorizontalDivider(color = Color(0x22FFFFFF))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("顯示未來天數：${config.calendarDaysAhead} 天", color = Color.White, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateConfig(config.copy(calendarDaysAhead = (config.calendarDaysAhead - 1).coerceAtLeast(1)))
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                            ) { Text("-1", fontSize = 12.sp) }
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateConfig(config.copy(calendarDaysAhead = (config.calendarDaysAhead + 1).coerceAtMost(60)))
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                            ) { Text("+1", fontSize = 12.sp) }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("包含全天行程", color = Color.White, fontSize = 12.sp)
+                        Switch(
+                            checked = config.calendarShowAllDay,
+                            onCheckedChange = { onUpdateConfig(config.copy(calendarShowAllDay = it)) }
+                        )
+                    }
+                }
+            }
+        }
 
         // ================= BLOCK 1: TOP CAPSULE =================
         BlockControlCard(

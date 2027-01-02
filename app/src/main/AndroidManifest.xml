@@ -155,6 +155,17 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- 選用：只判斷鎖定畫面有沒有通知（有通知時時鐘會縮小，時鐘旁行程改放月曆右邊），不讀內容 -->
+        <service
+            android:name=".LockNotificationListener"
+            android:exported="true"
+            android:label="@string/notification_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- FileProvider for one-tap in-app OTA APK self-update -->
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -95,6 +95,7 @@ class AlignedHostedWidgetContainer(context: Context) : FrameLayout(context) {
     private var cachedInsets: Rect = Rect()
     private var lastLayoutW: Int = 0
     private var lastLayoutH: Int = 0
+    private var sizeWidthFactor: Float = 1f
 
     private var shieldActive: Boolean = false
     private var currentShieldOpaque: Boolean = true
@@ -847,6 +848,18 @@ class AlignedHostedWidgetContainer(context: Context) : FrameLayout(context) {
         applyChildTransform(child, w, h, virtW, virtH)
     }
 
+    /**
+     * 這個小工具只佔整條寬度的一部分時（例如月曆右邊要放行程），回報給小工具的尺寸也跟著變窄，
+     * 小工具才會選對版面。
+     */
+    fun setSizeWidthFactor(factor: Float) {
+        val next = factor.coerceIn(0.2f, 1f)
+        if (abs(next - sizeWidthFactor) < 0.005f) return
+        sizeWidthFactor = next
+        maybeReportCanonicalSizeOptions()
+        requestLayout()
+    }
+
     private fun maybeReportCanonicalSizeOptions() {
         val child = hostView ?: return
         if (appWidgetId < 0) return
@@ -854,7 +867,8 @@ class AlignedHostedWidgetContainer(context: Context) : FrameLayout(context) {
             context = context,
             heightDp = entryHeightDp,
             scalePercent = entryScalePercent,
-            widthPercent = globalWidthPercent
+            widthPercent = globalWidthPercent,
+            widthFactor = sizeWidthFactor
         )
         val mgr = AppWidgetManager.getInstance(context.applicationContext)
         LockDockWidgetHostManager.applyWidgetSizeOptions(

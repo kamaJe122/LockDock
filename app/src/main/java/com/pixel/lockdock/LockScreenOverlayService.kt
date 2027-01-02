@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -17,15 +18,18 @@ import android.media.AudioPlaybackConfiguration
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.CalendarContract
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 /**
@@ -59,6 +63,31 @@ class LockScreenOverlayService : AccessibilityService() {
     private var dismissedUntilScreenOff: Boolean = false
     private var lastKnownDeviceLocked: Boolean = false
     private var watcherRunning: Boolean = false
+
+    // 時鐘右邊的行程：自己一個小視窗（藍框位置）
+    private var clockAgendaRoot: FrameLayout? = null
+    private var clockAgendaPanel: LockAgendaPanelView? = null
+    private var clockAgendaParams: WindowManager.LayoutParams? = null
+
+    // 有通知時：行程改放在月曆（指定的嵌入小工具）右邊
+    private var dockRow: LinearLayout? = null
+    private var dockPanel: LockAgendaPanelView? = null
+
+    private var agendaRows: List<CalendarAgendaRow> = emptyList()
+    private var agendaHasPermission: Boolean = false
+    private var agendaLoadGeneration: Int = 0
+    private var agendaDirty: Boolean = true
+    private var agendaQueryKey: String = ""
+    private var calendarObserverRegistered: Boolean = false
+    private val agendaExecutor = Executors.newSingleThreadExecutor()
+    private val agendaReloadRunnable = Runnable { reloadAgenda() }
+    private val calendarObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            agendaDirty = true
+            // 同步時會連續通知很多次，等一下再一起讀
+            scheduleAgendaReload(700L)
+        }
+    }
 
     private val audioModeListener = AudioManager.OnModeChangedListener {
         mainHandler.post {
@@ -109,7 +138,10 @@ class LockScreenOverlayService : AccessibilityService() {
             }
             lastKnownDeviceLocked = isDevLocked
 
-            if (rootContainer?.visibility == View.VISIBLE || isPreviewing) {
+            if (rootContainer?.visibility == View.VISIBLE ||
+                clockAgendaRoot?.visibility == View.VISIBLE ||
+                isPreviewing
+            ) {
                 // Fast 90ms poll ONLY during the few seconds LockDock is actively shown on an
                 // interactive lock screen -> guarantees < 0.09s instant hide on Extend Unlock!
                 mainHandler.postDelayed(this, 90L)
@@ -130,6 +162,7 @@ class LockScreenOverlayService : AccessibilityService() {
                 Intent.ACTION_SCREEN_ON -> {
                     val km = getSystemService(KeyguardManager::class.java)
                     lastKnownDeviceLocked = km?.isDeviceLocked == true
+                    agendaDirty = true
                     cachedHostedContainers.values.forEach {
                         it.engageWakeShield(WAKE_SHIELD_WINDOW_MS)
                     }
@@ -223,6 +256,12 @@ class LockScreenOverlayService : AccessibilityService() {
         runCatching { audioManager?.removeOnModeChangedListener(audioModeListener) }
         runCatching { audioManager?.unregisterAudioPlaybackCallback(audioPlaybackCallback) }
         runCatching { unregisterReceiver(screenReceiver) }
+        if (calendarObserverRegistered) {
+            runCatching { contentResolver.unregisterContentObserver(calendarObserver) }
+            calendarObserverRegistered = false
+        }
+        mainHandler.removeCallbacks(agendaReloadRunnable)
+        agendaExecutor.shutdownNow()
         removeOverlay()
         super.onDestroy()
     }
@@ -317,6 +356,7 @@ class LockScreenOverlayService : AccessibilityService() {
             hosted.prepareShieldForNextWake()
         }
         rootContainer?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+        clockAgendaRoot?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
     }
 
     private fun dpToPx(dp: Int): Int {
@@ -475,6 +515,12 @@ class LockScreenOverlayService : AccessibilityService() {
     private fun removeOverlay() {
         val wm = windowManager
         rootContainer?.let { v -> if (wm != null) runCatching { wm.removeView(v) } }
+        clockAgendaRoot?.let { v -> if (wm != null) runCatching { wm.removeView(v) } }
+        clockAgendaRoot = null
+        clockAgendaPanel = null
+        clockAgendaParams = null
+        dockRow = null
+        dockPanel = null
         rootContainer = null
         quickDismissRow = null
         capsuleFrame = null
@@ -524,7 +570,7 @@ class LockScreenOverlayService : AccessibilityService() {
         val showShelf = cfg.showIosShelfInOverlay &&
             (cfg.slots.any { it.enabled } || !cfg.hideEmptySlotsOnLockScreen)
         val showAnyHosted = cfg.hostedWidgets.any { it.enabled }
-        val hasAnyActiveBlock = showCapsule || showShelf || showAnyHosted
+        val hasAnyActiveBlock = showCapsule || showShelf || showAnyHosted || cfg.clockAgendaEnabled
 
         val shouldShowWidgets = isInteractive && hasAnyActiveBlock &&
             (isPreviewing || (cfg.overlayEnabled && isLocked && !dismissedUntilScreenOff))
@@ -616,6 +662,12 @@ class LockScreenOverlayService : AccessibilityService() {
             container.visibility = View.VISIBLE
         }
 
+        updateAgendaPlacement(
+            cfg = cfg,
+            alpha = targetAlpha,
+            reload = rebuildViews || becameVisible
+        )
+
         startWatcherIfNeeded()
     }
 
@@ -686,21 +738,53 @@ class LockScreenOverlayService : AccessibilityService() {
             return
         }
 
-        val sig = enabledEntries.joinToString("|") { "${it.appWidgetId}" }
+        val dockId = if (isAgendaDockActive(cfg)) cfg.agendaDockWidgetId else -1
+        val dockGapPx = betweenMarginPx.coerceAtLeast(dpToPx(4))
+        val dockedHostedWidthPx = ((targetWidthPx - dockGapPx) * cfg.agendaDockSplitPercent / 100f)
+            .roundToInt()
+            .coerceAtLeast(dpToPx(120))
+        val dockedWidthFactor = dockedHostedWidthPx.toFloat() / targetWidthPx.coerceAtLeast(1)
+        fun hostedWidthFor(entry: HostedWidgetEntry): Int =
+            if (entry.appWidgetId == dockId) dockedHostedWidthPx else targetWidthPx
+        fun widthFactorFor(entry: HostedWidgetEntry): Float =
+            if (entry.appWidgetId == dockId) dockedWidthFactor else 1f
+
+        val sig = enabledEntries.joinToString("|") { "${it.appWidgetId}" } + "#dock=$dockId"
 
         if (!force && sig == currentHostedSignature && listLayout.childCount == enabledEntries.size) {
             for (i in enabledEntries.indices) {
                 val entry = enabledEntries[i]
-                val wrapper = listLayout.getChildAt(i) as? AlignedHostedWidgetContainer ?: continue
+                val wrapper = cachedHostedContainers[entry.appWidgetId] ?: continue
                 val desiredH = dpToPx(entry.heightDp)
                 val desiredTop = if (i == 0) firstTopMarginPx else betweenMarginPx
+                val desiredW = hostedWidthFor(entry)
+                if (entry.appWidgetId == dockId) {
+                    dockRow?.let { row ->
+                        val rowLp = row.layoutParams as? LinearLayout.LayoutParams
+                        if (rowLp != null && (rowLp.width != targetWidthPx || rowLp.height != desiredH || rowLp.topMargin != desiredTop)) {
+                            rowLp.width = targetWidthPx
+                            rowLp.height = desiredH
+                            rowLp.topMargin = desiredTop
+                            row.layoutParams = rowLp
+                        }
+                    }
+                    dockPanel?.let { panel ->
+                        val plp = panel.layoutParams as? LinearLayout.LayoutParams
+                        if (plp != null && plp.leftMargin != dockGapPx) {
+                            plp.leftMargin = dockGapPx
+                            panel.layoutParams = plp
+                        }
+                    }
+                }
+                val wrapperTop = if (entry.appWidgetId == dockId) 0 else desiredTop
                 val lp = wrapper.layoutParams as? LinearLayout.LayoutParams
-                if (lp != null && (lp.width != targetWidthPx || lp.height != desiredH || lp.topMargin != desiredTop)) {
-                    lp.width = targetWidthPx
+                if (lp != null && (lp.width != desiredW || lp.height != desiredH || lp.topMargin != wrapperTop)) {
+                    lp.width = desiredW
                     lp.height = desiredH
-                    lp.topMargin = desiredTop
+                    lp.topMargin = wrapperTop
                     wrapper.layoutParams = lp
                 }
+                wrapper.setSizeWidthFactor(widthFactorFor(entry))
                 wrapper.updateAlignmentConfig(
                     heightDp = entry.heightDp,
                     scalePercent = entry.scalePercent,
@@ -720,12 +804,14 @@ class LockScreenOverlayService : AccessibilityService() {
         enabledEntries.forEachIndexed { idx, entry ->
             val desiredH = dpToPx(entry.heightDp)
             val desiredTop = if (idx == 0) firstTopMarginPx else betweenMarginPx
+            val desiredW = hostedWidthFor(entry)
 
             val wrapper = cachedHostedContainers[entry.appWidgetId]?.also { existing ->
-                (existing.parent as? android.view.ViewGroup)?.removeView(existing)
-                existing.layoutParams = LinearLayout.LayoutParams(targetWidthPx, desiredH).apply {
+                (existing.parent as? ViewGroup)?.removeView(existing)
+                existing.layoutParams = LinearLayout.LayoutParams(desiredW, desiredH).apply {
                     topMargin = desiredTop
                 }
+                existing.setSizeWidthFactor(widthFactorFor(entry))
                 existing.updateAlignmentConfig(
                     heightDp = entry.heightDp,
                     scalePercent = entry.scalePercent,
@@ -739,7 +825,8 @@ class LockScreenOverlayService : AccessibilityService() {
                     context = this,
                     heightDp = entry.heightDp,
                     scalePercent = entry.scalePercent,
-                    widthPercent = cfg.widgetWidthPercent
+                    widthPercent = cfg.widgetWidthPercent,
+                    widthFactor = widthFactorFor(entry)
                 )
                 val hostView = LockDockWidgetHostManager.createConfiguredHostView(
                     context = this,
@@ -749,9 +836,10 @@ class LockScreenOverlayService : AccessibilityService() {
                 ) ?: return@forEachIndexed
 
                 AlignedHostedWidgetContainer(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(targetWidthPx, desiredH).apply {
+                    layoutParams = LinearLayout.LayoutParams(desiredW, desiredH).apply {
                         topMargin = desiredTop
                     }
+                    setSizeWidthFactor(widthFactorFor(entry))
                     bindHostView(
                         view = hostView,
                         widgetId = entry.appWidgetId,
@@ -767,12 +855,186 @@ class LockScreenOverlayService : AccessibilityService() {
                 }
             }
 
-            listLayout.addView(wrapper)
+            if (entry.appWidgetId == dockId) {
+                // 月曆在左、行程在右，同一列
+                val row = dockRow ?: LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }.also { dockRow = it }
+                (row.parent as? ViewGroup)?.removeView(row)
+                row.removeAllViews()
+                row.layoutParams = LinearLayout.LayoutParams(targetWidthPx, desiredH).apply {
+                    topMargin = desiredTop
+                }
+                wrapper.layoutParams = LinearLayout.LayoutParams(desiredW, desiredH)
+                row.addView(wrapper)
+
+                val panel = obtainDockPanel()
+                (panel.parent as? ViewGroup)?.removeView(panel)
+                row.addView(
+                    panel,
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                        leftMargin = dockGapPx
+                    }
+                )
+                listLayout.addView(row)
+            } else {
+                listLayout.addView(wrapper)
+            }
             addedCount++
         }
 
         currentHostedSignature = sig
         listLayout.visibility = if (addedCount > 0) View.VISIBLE else View.GONE
+    }
+
+    // ===================== 時鐘旁／月曆右邊的 KM 風格行程 =====================
+
+    /** 指定的月曆小工具有開、而且模式會用到「月曆右邊」 */
+    private fun isAgendaDockActive(cfg: LockDockConfig): Boolean =
+        cfg.clockAgendaEnabled &&
+            cfg.clockAgendaMode != ClockAgendaMode.CLOCK_ONLY &&
+            cfg.agendaDockWidgetId >= 0 &&
+            cfg.hostedWidgets.any { it.enabled && it.appWidgetId == cfg.agendaDockWidgetId }
+
+    /** 現在行程應該在月曆右邊（而不是時鐘右邊） */
+    private fun agendaWantsDock(cfg: LockDockConfig): Boolean = when (cfg.clockAgendaMode) {
+        ClockAgendaMode.CLOCK_ONLY -> false
+        ClockAgendaMode.DOCK_ONLY -> true
+        // 有通知時 Pixel 的時鐘會縮小，時鐘右邊就不放了
+        ClockAgendaMode.AUTO -> LockNotificationListener.hasLockScreenNotifications
+    }
+
+    private fun obtainDockPanel(): LockAgendaPanelView {
+        dockPanel?.let { return it }
+        return LockAgendaPanelView(this).also { panel ->
+            panel.visibility = View.INVISIBLE
+            panel.bind(agendaRows, agendaHasPermission)
+            dockPanel = panel
+        }
+    }
+
+    private fun updateAgendaPlacement(cfg: LockDockConfig, alpha: Float, reload: Boolean) {
+        val wantDock = agendaWantsDock(cfg)
+        val showDock = isAgendaDockActive(cfg) && wantDock
+        val showClock = cfg.clockAgendaEnabled && !wantDock
+        val radius = WidgetCornerStyler.outerRadiusDp(cfg)
+
+        dockPanel?.let { panel ->
+            panel.setCornerRadiusDp(radius)
+            // 沒輪到時用 INVISIBLE：月曆位置不動、不會重排閃一下
+            val v = if (showDock) View.VISIBLE else View.INVISIBLE
+            if (panel.visibility != v) panel.visibility = v
+        }
+        updateClockAgendaWindow(cfg, showClock, alpha, radius)
+
+        if (!cfg.clockAgendaEnabled) return
+        ensureCalendarObserver()
+        val key = "${cfg.calendarDaysAhead}|${cfg.calendarShowAllDay}"
+        if (reload || agendaDirty || key != agendaQueryKey) {
+            scheduleAgendaReload(0L)
+        }
+    }
+
+    private fun updateClockAgendaWindow(cfg: LockDockConfig, show: Boolean, alpha: Float, radiusDp: Int) {
+        if (!show) {
+            clockAgendaRoot?.let { if (it.visibility != View.GONE) it.visibility = View.GONE }
+            return
+        }
+        val wm = windowManager ?: return
+        val screenW = getPhysicalScreenBounds().width().coerceAtLeast(dpToPx(240))
+        val x = (screenW * cfg.clockAgendaStartPercent / 100f).roundToInt()
+        val w = (screenW - x - dpToPx(cfg.clockAgendaEndMarginDp)).coerceAtLeast(dpToPx(110))
+        val h = dpToPx(cfg.clockAgendaHeightDp)
+        val y = dpToPx(cfg.clockAgendaTopDp)
+
+        if (clockAgendaRoot == null) {
+            val root = FrameLayout(this).apply { visibility = View.GONE }
+            val panel = LockAgendaPanelView(this)
+            panel.bind(agendaRows, agendaHasPermission)
+            root.addView(panel, FrameLayout.LayoutParams(w, h))
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                setFitInsetsTypes(0)
+                gravity = Gravity.TOP or Gravity.START
+                this.x = x
+                this.y = y
+            }
+            val added = runCatching { wm.addView(root, params) }.isSuccess
+            if (!added) return
+            clockAgendaRoot = root
+            clockAgendaPanel = panel
+            clockAgendaParams = params
+        }
+
+        val root = clockAgendaRoot ?: return
+        val panel = clockAgendaPanel ?: return
+        val params = clockAgendaParams ?: return
+
+        val plp = panel.layoutParams as? FrameLayout.LayoutParams
+        if (plp != null && (plp.width != w || plp.height != h)) {
+            plp.width = w
+            plp.height = h
+            panel.layoutParams = plp
+        }
+        if (params.x != x || params.y != y) {
+            params.x = x
+            params.y = y
+            runCatching { wm.updateViewLayout(root, params) }
+        }
+        panel.setCornerRadiusDp(radiusDp)
+        root.alpha = alpha
+        if (root.visibility != View.VISIBLE) root.visibility = View.VISIBLE
+    }
+
+    private fun ensureCalendarObserver() {
+        if (calendarObserverRegistered) return
+        if (!KmCalendarHelper.hasCalendarPermission(this)) return
+        calendarObserverRegistered = runCatching {
+            contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, calendarObserver)
+        }.isSuccess
+    }
+
+    private fun scheduleAgendaReload(delayMs: Long) {
+        mainHandler.removeCallbacks(agendaReloadRunnable)
+        mainHandler.postDelayed(agendaReloadRunnable, delayMs)
+    }
+
+    private fun reloadAgenda() {
+        val cfg = LockDockRepository.loadConfig(this)
+        if (!cfg.clockAgendaEnabled) return
+        val gen = ++agendaLoadGeneration
+        agendaDirty = false
+        val days = cfg.calendarDaysAhead
+        val includeAllDay = cfg.calendarShowAllDay
+        agendaQueryKey = "$days|$includeAllDay"
+        val appCtx = applicationContext
+        runCatching {
+            agendaExecutor.execute {
+                val hasPerm = KmCalendarHelper.hasCalendarPermission(appCtx)
+                val rows = if (hasPerm) {
+                    runCatching { KmCalendarHelper.queryAgendaRows(appCtx, days, includeAllDay) }
+                        .getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                mainHandler.post {
+                    if (gen != agendaLoadGeneration) return@post
+                    agendaRows = rows
+                    agendaHasPermission = hasPerm
+                    clockAgendaPanel?.bind(rows, hasPerm)
+                    dockPanel?.bind(rows, hasPerm)
+                }
+            }
+        }
     }
 
     private fun triggerPreview(durationMs: Long) {
@@ -797,6 +1059,16 @@ class LockScreenOverlayService : AccessibilityService() {
                 svc.evaluateVisibilityAndRefresh(
                     rebuildViews = true,
                     forceRebindHosted = forceRebindHosted
+                )
+            }
+        }
+
+        fun onLockScreenNotificationsChanged() {
+            val svc = instance ?: return
+            svc.mainHandler.post {
+                svc.evaluateVisibilityAndRefresh(
+                    rebuildViews = false,
+                    forceRebindHosted = false
                 )
             }
         }
